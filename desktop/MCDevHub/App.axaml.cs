@@ -18,8 +18,13 @@ public partial class App : Application
     public AppSettings Settings { get; private set; } = new();
     public ServerHost Server { get; } = new();
     MainWindow? _main;
-    TrayIcon? _tray;
+#pragma warning disable CS0649 // only set on other systems (Windows uses WinTray)
+    TrayIcon? _tray;                // other systems: Avalonia's tray icon
     NativeMenuItem? _trayStartStop;
+#pragma warning restore CS0649
+#if WINDOWS
+    WinTray? _winTray;              // Windows: the native tray icon and menu (Avalonia's tray menu can crash the app there)
+#endif
     bool _quitting;
 
     public override void Initialize() => AvaloniaXamlLoader.Load(this);
@@ -28,6 +33,12 @@ public partial class App : Application
     {
         Settings = AppSettings.Load();
         ApplyTheme(Settings.Theme);
+        // an error in a UI callback is logged and the app carries on, instead of the whole hub (and every launcher) going down
+        Dispatcher.UIThread.UnhandledException += (_, e) =>
+        {
+            Program.LogError("UI", e.Exception);
+            e.Handled = true;
+        };
 
         if (ApplicationLifetime is IClassicDesktopStyleApplicationLifetime desktop)
         {
@@ -140,6 +151,10 @@ public partial class App : Application
         _main?.ShowNotice("Stopping the server and all launchers…");
         await StopServerAsync();
         if (_tray != null) _tray.IsVisible = false;
+#if WINDOWS
+        _winTray?.Dispose(); // removes the icon from the tray right away
+        _winTray = null;
+#endif
         if (ApplicationLifetime is IClassicDesktopStyleApplicationLifetime d) d.Shutdown();
     }
 
@@ -147,6 +162,22 @@ public partial class App : Application
 
     void CreateTray()
     {
+#if WINDOWS
+        _winTray = new WinTray(
+            AssetLoader.Open(new Uri("avares://MCDevHub/Assets/icon.ico")),
+            post: act => Dispatcher.UIThread.Post(act),
+            open: () => OpenUi(),
+            openBrowser: () => OpenUi(forceBrowser: true),
+            startStop: async () =>
+            {
+                if (Server.State == ServerState.Running) await StopServerAsync();
+                else await StartServerAsync(openUi: false);
+            },
+            settings: ShowMain,
+            quit: async () => await QuitAsync());
+        UpdateTray();
+        return;
+#else
         var menu = new NativeMenu();
         var open = new NativeMenuItem("Open MC Dev Hub");
         open.Click += (_, _) => OpenUi();
@@ -180,14 +211,19 @@ public partial class App : Application
         _tray.Clicked += (_, _) => OpenUi();
         TrayIcon.SetIcons(this, new TrayIcons { _tray });
         UpdateTray();
+#endif
     }
 
     void UpdateTray()
     {
-        if (_tray == null || _trayStartStop == null) return;
         var running = Server.State == ServerState.Running;
+        var tip = running ? $"MC Dev Hub · running on :{Server.Port}" : $"MC Dev Hub · {Server.State.ToString().ToLowerInvariant()}";
+#if WINDOWS
+        _winTray?.Update(running, tip);
+#endif
+        if (_tray == null || _trayStartStop == null) return;
         _trayStartStop.Header = running ? "Stop server" : "Start server";
-        _tray.ToolTipText = running ? $"MC Dev Hub · running on :{Server.Port}" : $"MC Dev Hub · {Server.State.ToString().ToLowerInvariant()}";
+        _tray.ToolTipText = tip;
     }
 
     void ListenForSecondInstance()
