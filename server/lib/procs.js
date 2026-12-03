@@ -7,6 +7,7 @@ import { EventEmitter } from 'node:events';
 import fs from 'node:fs';
 import path from 'node:path';
 import { isWin, isPortOpen, killTree, freshEnv, withVars } from './system.js';
+import { processTable, listeningSockets } from './instances.js';
 
 const MAX_LINES = 5000;
 
@@ -33,6 +34,31 @@ export function launcherUrl(launcher) {
   return launcher.port ? `http://localhost:${launcher.port}` : '';
 }
 
+// ---------- finding a launcher's address when no port is set ----------
+const ANSI = /\x1b\[[0-9;?]*[A-Za-z]/g;
+const URL_IN_TEXT = /\b(https?):\/\/(localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1?\]|\[::\]|[a-z0-9.-]+):(\d{2,5})(\/[^\s'"<>)]*)?/i;
+const LOCAL_HOST = /^(localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1?\]|\[::\])$/i;
+/** The address a dev server prints ("Local: http://localhost:5173/"), if the line has one on this PC. */
+export function urlFromLine(line) {
+  const t = String(line).replace(ANSI, '');
+  if (/\b(network|external)\b|debugger|devtools|inspect|ws:\/\//i.test(t)) return null; // LAN addresses, debugger endpoints
+  const m = URL_IN_TEXT.exec(t);
+  if (!m || !LOCAL_HOST.test(m[2])) return null;
+  const port = +m[3];
+  if (!port || port > 65535) return null;
+  const host = /^(0\.0\.0\.0|\[::\])$/.test(m[2]) || m[2].startsWith('[') ? 'localhost' : m[2].toLowerCase();
+  const tail = m[4] && m[4] !== '/' ? m[4].replace(/[.,;:]+$/, '') : '';
+  return { port, url: `${m[1].toLowerCase()}://${host}:${port}${tail}` };
+}
+/** The port of a URL on this PC (for "Ready" when only a URL is set). */
+function localPortOfUrl(u) {
+  try {
+    const x = new URL(u);
+    if (!LOCAL_HOST.test(x.hostname) && x.hostname !== '::1') return null;
+    return +(x.port || (x.protocol === 'https:' ? 443 : 80));
+  } catch { return null; }
+}
+
 export class ProcessManager extends EventEmitter {
   constructor() {
     super();
@@ -54,7 +80,9 @@ export class ProcessManager extends EventEmitter {
   info(id) {
     const r = this.runs.get(id);
     if (!r) return { id, status: 'stopped' };
-    return { id, envId: r.envId, status: r.status, pid: r.pid, startedAt: r.startedAt, exitCode: r.exitCode, port: r.port, restarts: r.restarts, monitored: !!r.monitored };
+    // url: where Open goes — the launcher's own URL/port, or the address found while it runs (no port set)
+    const url = (r.launcher && launcherUrl(r.launcher)) || r.detected?.url || null;
+    return { id, envId: r.envId, status: r.status, pid: r.pid, startedAt: r.startedAt, exitCode: r.exitCode, port: r.port, restarts: r.restarts, monitored: !!r.monitored, url, detected: r.detected?.how || null };
   }
 
   snapshot() {
@@ -110,12 +138,29 @@ export class ProcessManager extends EventEmitter {
       return i >= 0 ? p.slice(i + 1) : p;
     });
     this.#push(r, done, kind);
+    if (r.child && !r.port && r.launcher?.kind !== 'app') this.#scanForUrl(r, done);
     // Flush a dangling prompt ("Continue? (y/n)") that never ends with a newline
     if (r.partial) {
       r.partialTimer = setTimeout(() => {
         if (r.partial) { const p = r.partial; r.partial = ''; this.#push(r, [p.slice(p.lastIndexOf('\r') + 1)], kind); }
       }, 250);
     }
+  }
+
+  /** No port set: take the address the launcher prints when it starts (Vite, Next, CRA, Astro, Express logs…). */
+  #scanForUrl(r, lines) {
+    for (const line of lines) {
+      const d = urlFromLine(line);
+      if (!d) continue;
+      this.#found(r, { ...d, how: 'output' }, `🔎 Found its address in the output: ${d.url}`);
+      return;
+    }
+  }
+  #found(r, d, msg) {
+    r.detected = d;
+    r.port = d.port; // from here on it's watched like a set port: Ready, open when ready
+    this.#push(r, [msg], 'sys');
+    this.emit('status', this.info(r.id));
   }
 
   system(id, msg) {
@@ -147,7 +192,10 @@ export class ProcessManager extends EventEmitter {
     r.env = env;
     r.launcher = launcher;
     r.wantStop = false;
-    r.port = launcher.port || null;
+    r.port = launcher.port || (launcher.url ? localPortOfUrl(launcher.url) : null) || null;
+    r.detected = null; // found again on every start (it may come up on another port)
+    r.lastScan = 0;
+    r.readyOnce = false;
     r.partial = '';
     this.#push(r, [`▶ ${launcher.command}`, `  in ${cwd}${launcher.port ? `  ·  port ${launcher.port}` : ''}${r.monitored ? '  ·  network monitor on' : ''}`], 'sys');
     if (r.monitored) this.emit('monitorStart', launcher.id);
@@ -237,16 +285,18 @@ export class ProcessManager extends EventEmitter {
   }
 
   async #checkPorts() {
+    this.#scanSockets().catch(() => {});
     for (const r of this.runs.values()) {
       if (!r.child || !r.port || r.status === 'stopping') continue;
       if (r.status !== 'starting' && r.status !== 'running' && r.status !== 'ready') continue;
       const open = await isPortOpen(r.port);
       if (!r.child) continue;
       if (open && r.status !== 'ready') {
-        const first = r.status === 'starting';
+        const first = !r.readyOnce; // once per start, also when the port was only found while running
+        r.readyOnce = true;
         this.#setStatus(r, 'ready');
         if (first) {
-          const url = launcherUrl(r.launcher || {});
+          const url = launcherUrl(r.launcher || {}) || r.detected?.url || '';
           this.#push(r, [`✔ Ready on port ${r.port}${url ? ` · ${url}` : ''}`], 'sys');
           if (r.launcher?.openOnReady && url) this.emit('openSite', { url, title: r.launcher.name, launcherId: r.id });
         }
@@ -254,5 +304,37 @@ export class ProcessManager extends EventEmitter {
         this.#setStatus(r, 'running');
       }
     }
+  }
+
+  /**
+   * Fallback when no port is set and nothing was printed: which ports the launcher's own processes listen on.
+   * Every 5 s for the first 2 minutes after start, then every 30 s, and only while there's something to find.
+   */
+  async #scanSockets() {
+    if (this.scanning) return;
+    const now = Date.now();
+    const due = [...this.runs.values()].filter((r) => r.child && !r.port && r.launcher?.kind !== 'app'
+      && (r.status === 'starting' || r.status === 'running') && now - (r.startedAt || now) > 3000
+      && now - (r.lastScan || 0) > (now - r.startedAt < 120000 ? 5000 : 30000));
+    if (!due.length) return;
+    this.scanning = true;
+    try {
+      const [table, socks] = await Promise.all([processTable(), listeningSockets()]);
+      const kids = new Map();
+      for (const p of table) { if (!kids.has(p.ppid)) kids.set(p.ppid, []); kids.get(p.ppid).push(p.pid); }
+      for (const r of due) {
+        r.lastScan = Date.now();
+        if (!r.child || r.port) continue;
+        const tree = new Set([r.child.pid]);
+        for (const pid of tree) for (const k of kids.get(pid) || []) tree.add(k);
+        const ports = [...tree].flatMap((pid) => socks.get(pid) || []).map((x) => x.port)
+          .filter((p) => p !== 9229 && p !== 9230) // Node's debugger
+          .sort((a, b) => a - b);
+        if (!ports.length) continue;
+        const port = ports[0];
+        this.#found(r, { port, url: `http://localhost:${port}`, how: 'listening' },
+          `🔎 It's listening on port ${port}${ports.length > 1 ? ` (also ${ports.slice(1, 4).join(', ')})` : ''}: http://localhost:${port}`);
+      }
+    } finally { this.scanning = false; }
   }
 }

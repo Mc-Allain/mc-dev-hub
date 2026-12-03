@@ -108,7 +108,8 @@ function since(ts) {
   return `${Math.floor(s / 86400)}d`;
 }
 const isApiKind = (l) => l.kind === 'api' || l.kind === 'both';
-const launcherUrl = (l) => l.url || (l.port ? `http://localhost:${l.port}` : '');
+// where Open goes: the launcher's own URL/port, or (no port set) the address the server found while it runs
+const launcherUrl = (l) => l.url || (l.port ? `http://localhost:${l.port}` : '') || (isActive(l.id) && S.statuses[l.id]?.url) || '';
 const selectedLauncher = () => { const e = env(); if (!e) return null; return e.launchers.find((l) => l.id === S.sel[e.id]) || e.launchers[0] || null; };
 
 // ---------- load / events ----------
@@ -368,7 +369,7 @@ function renderLaunchers() {
     return `<div class="launcher ${sel?.id === l.id ? 'selected' : ''}" data-id="${l.id}">
       <span class="dot ${st.key}"></span>
       <div class="l-main">
-        <div class="l-name">${h(l.name)} ${l.kind === 'api' ? '<span class="chip api">API</span>' : l.kind === 'both' ? '<span class="chip api" title="Website with API routes">WEB + API</span>' : l.kind === 'app' ? '<span class="chip app" title="A program that runs on this PC (CLI, script, desktop app or .exe)">APP</span>' : ''}${l.port ? `<span class="chip">:${l.port}</span>` : ''}${l.cwd ? `<span class="chip mono">${h(l.cwd)}</span>` : ''}${l.monitor ? '<span class="chip net" title="Network monitor is on. See the Network tab.">📡 NET</span>' : ''}</div>
+        <div class="l-name">${h(l.name)} ${l.kind === 'api' ? '<span class="chip api">API</span>' : l.kind === 'both' ? '<span class="chip api" title="Website with API routes">WEB + API</span>' : l.kind === 'app' ? '<span class="chip app" title="A program that runs on this PC (CLI, script, desktop app or .exe)">APP</span>' : ''}${l.port ? `<span class="chip">:${l.port}</span>` : isActive(l.id) && S.statuses[l.id]?.detected ? `<span class="chip found" title="${S.statuses[l.id].detected === 'output' ? 'Found in its output' : 'It\'s listening on this port'} (no port set)">:${S.statuses[l.id].port}</span>` : ''}${l.cwd ? `<span class="chip mono">${h(l.cwd)}</span>` : ''}${l.monitor ? '<span class="chip net" title="Network monitor is on. See the Network tab.">📡 NET</span>' : ''}</div>
         <div class="l-cmd mono" title="${h(l.command)}">${h(l.command) || '<i>no command</i>'}</div>
       </div>
       <div class="l-state ${st.key}">${h(st.label)}${time}</div>

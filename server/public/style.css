@@ -762,3 +762,4 @@ dialog.diff-dialog[open] { display: flex; }
 .env-del { opacity: .55; } .env-del:hover { opacity: 1; color: var(--danger); }
 .env-foot { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
 .env-foot .hint { margin: 0; }
+.chip.found { border-style: dashed; }
