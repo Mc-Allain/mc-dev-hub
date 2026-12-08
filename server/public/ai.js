@@ -118,7 +118,7 @@ function aiBranchButton() {
   if (!S.ai.status?.enabled) return '';
   const mine = aiJob('branch-name')?.status === 'running';
   const other = !mine && aiBusy();
-  return `<button class="ghost small ai-btn" data-git="aiBranch" ${mine || other || S.gitBusy ? 'disabled' : ''} title="${other ? 'Waiting: Claude is writing a commit message' : 'Claude reads your uncommitted changes and suggests a branch name. You confirm or edit it before the branch is created.'}">✨ ${mine ? 'Naming…' : 'Branch from changes'}</button>`;
+  return `<button class="ghost small ai-btn" data-git="aiBranch" ${mine || other || gitBusyHere() ? 'disabled' : ''} title="${other ? 'Waiting: Claude is writing a commit message' : 'Claude reads your uncommitted changes and suggests a branch name. You confirm or edit it before the branch is created.'}">✨ ${mine ? 'Naming…' : 'Branch from changes'}</button>`;
 }
 /** Shown only while AI is off, so people know the feature exists. */
 function aiOffNote() {

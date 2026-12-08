@@ -14,7 +14,7 @@ const S = {
   envId: store.get('envId', null), tab: store.get('tab', 'launchers'), sel: store.get('sel', {}),
   logs: new Map(), // launcherId -> { lines, lastSeq, loaded, loading, pending }
   api: { lid: store.get('apiLid', null), data: null, dataFor: null, loading: false, sel: null, resp: null, sending: false, pane: 'params', respPane: 'body' },
-  git: null, gitEnvId: null, gitBusy: false, gitOut: new Map(), serverPid: null, connected: false,
+  git: null, gitEnvId: null, gitBusy: new Map(), gitOut: new Map(), serverPid: null, connected: false,
 };
 
 // ---------- api ----------
@@ -865,10 +865,10 @@ function renderGit() {
   if (g.gitMissing) { wrap.innerHTML = gitMissingHtml(); return; }
   if (!g.isRepo) {
     wrap.innerHTML = `<div class="card"><div class="body"><p style="margin:0">This folder is not a Git repository.</p>
-      <div><button class="primary" data-git="init">Initialize repository</button></div></div></div>`;
+      <div><button class="primary" data-git="init" ${gitBusyHere() ? 'disabled' : ''}>${gitBusyHere() ? 'Initializing…' : 'Initialize repository'}</button></div></div></div>`;
     return;
   }
-  const busy = S.gitBusy ? 'disabled' : '';
+  const busy = gitBusyHere() ? 'disabled' : '';
   const hd = g.head;
   const staged = g.files.filter((f) => f.staged);
   const unstaged = g.files.filter((f) => f.unstaged || f.untracked);
@@ -1016,7 +1016,7 @@ function renderGit() {
   </div>
 
   <div class="card" style="margin-top:12px">
-    <header><h3>Output</h3><span class="muted small-text">${S.gitBusy ? 'Running…' : ''}</span><span class="grow"></span>${out.length ? '<button class="plain small" data-git="clearOut">Clear</button>' : ''}</header>
+    <header><h3>Output</h3><span class="muted small-text">${gitBusyHere() ? `${h(S.gitBusy.get(e.id))}: running…` : ''}</span><span class="grow"></span>${out.length ? '<button class="plain small" data-git="clearOut">Clear</button>' : ''}</header>
     <pre class="git-out" id="gitOut">${out.length ? out.map((s) => `<span class="cmd">$ ${h(s.cmd)}</span>\n${h((s.stdout + s.stderr).trim())}${s.ok ? '' : `\n<span class="bad">✖ exit code ${s.code}</span>`}`).join('\n\n') : '<span style="opacity:.6">Results of git commands appear here.</span>'}</pre>
     <form class="git-custom" id="gitCustom"><span>git</span><input id="gitArgs" placeholder="any git command, e.g. log --oneline -10" spellcheck="false" ${busy}><button class="ghost" ${busy}>Run</button></form>
   </div>`;
@@ -1108,15 +1108,20 @@ function updateSwitchLock() {
     ? `🔒 Stop ${running.length > 1 ? 'the running launchers' : 'the running launcher'} (<b>${running.map((l) => h(l.name)).join('</b>, <b>')}</b>) to switch branch.`
     : '';
   if (sel) {
-    sel.disabled = !!running.length || S.gitBusy;
+    sel.disabled = !!running.length || gitBusyHere();
     sel.title = running.length ? 'Stop the running launchers to switch branch' : 'Switch branch';
   }
 }
 
+/** A Git command runs per environment: one at a time there, while other environments stay free. */
+const gitBusyHere = () => S.gitBusy.has(env()?.id);
+function gitWaitNote(e) { toast(`Git is still busy here: ${S.gitBusy.get(e.id)}. Try again when it's done.`, true); }
+
 async function gitAction(body, label) {
   const e = env();
-  if (!e || S.gitBusy) return;
-  S.gitBusy = true;
+  if (!e) return;
+  if (S.gitBusy.has(e.id)) return gitWaitNote(e);
+  S.gitBusy.set(e.id, label);
   renderGit();
   try {
     const r = await api('POST', `/api/envs/${e.id}/git`, body);
@@ -1127,7 +1132,7 @@ async function gitAction(body, label) {
     return !bad;
   } catch (err) { fail(err); return false; }
   finally {
-    S.gitBusy = false;
+    S.gitBusy.delete(e.id);
     if (env()?.id === e.id) await loadGit();
     renderGit();
   }
@@ -1155,16 +1160,17 @@ $('#gitWrap').addEventListener('change', async (ev) => {
 /** Switches branch. When Git refuses because of uncommitted work, explains it and offers stash or carry-over. */
 async function switchBranch(b, mode) {
   const e = env();
-  if (!e || S.gitBusy) return;
+  if (!e) return;
+  if (S.gitBusy.has(e.id)) return gitWaitNote(e);
   const from = S.git?.head?.branch;
-  S.gitBusy = true;
+  S.gitBusy.set(e.id, `Switch to ${b}`);
   renderGit();
   let r = null;
   try {
     r = await api('POST', `/api/envs/${e.id}/git`, { action: 'switch', branch: b, mode });
     gitOut(e.id).push(...r.steps);
   } catch (err) { fail(err); }
-  S.gitBusy = false;
+  S.gitBusy.delete(e.id);
   if (env()?.id === e.id) await loadGit();
   renderGit();
   if (!r) return;
