@@ -309,7 +309,7 @@ route('POST', '/api/envs/import/check', async ({ body }) => {
   return Promise.all(list.map(async (e) => {
     const dir = String(e.path || '');
     const added = dir ? store.state.environments.find((x) => norm(x.path) === norm(dir)) : null;
-    const folder = dir ? await git.importCheck(dir, e.git?.remote || null) : { exists: false };
+    const folder = dir ? await git.importCheck(dir, e.git?.remote || null) : { found: false };
     return { addedAs: added ? { id: added.id, name: added.name } : null, ...folder };
   }));
 });
@@ -318,6 +318,13 @@ route('POST', '/api/git/clone', async ({ body }) => {
   const dir = String(body.dir || '').trim();
   if (!dir || !path.isAbsolute(dir)) throw new HttpError(400, 'Choose a full folder path to clone into');
   try { return await git.clone(body.url, dir, body.branch || null); }
+  catch (e) { throw new HttpError(e.status || 500, e.message); }
+});
+/** Gets an empty repository's files from the exported remote (the import's "use the exported remote" choice). */
+route('POST', '/api/git/fill', async ({ body }) => {
+  const dir = String(body.dir || '').trim();
+  if (!dir || !path.isAbsolute(dir)) throw new HttpError(400, 'Choose a full folder path');
+  try { return await git.fillEmptyRepo(dir, body.url, body.branch || null); }
   catch (e) { throw new HttpError(e.status || 500, e.message); }
 });
 /** Adds one imported environment, with its launchers and their Custom requests. */

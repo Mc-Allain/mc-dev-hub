@@ -188,7 +188,12 @@ export async function remoteInfo(cwd) {
 
 /** A repository address git can clone: https://, ssh://, git://, file://, user@host:path, or a repository on a disk path. Never something read as an option. */
 export const CLONE_URL_RE = /^(?:(?:https?|ssh|git|file):\/\/\S+|[\w.-]+@[\w.-]+:\S+|[A-Za-z]:[\\/].*|\/.+)$/i;
-const sameUrl = (a, b) => webUrl(a || '').toLowerCase() === webUrl(b || '').toLowerCase() && !!a && !!b;
+/** Two remote addresses for the same repository? (https vs ssh forms of one GitHub repo match; disk paths compare as paths) */
+const sameUrl = (a, b) => {
+  if (!a || !b) return false;
+  const key = (u) => (webUrl(u) || u).replace(/\\/g, '/').replace(/\.git\/?$|\/+$/i, '').toLowerCase();
+  return key(a) === key(b);
+};
 
 /**
  * Clones a repository into dir (which must not exist yet, or be empty), on the given branch if it exists there.
@@ -207,13 +212,49 @@ export async function clone(url, dir, branch) {
   return { ok: r.ok, steps: [{ cmd: `git clone ${u} "${target}"`, ...r }] };
 }
 
-/** How an imported environment's folder looks on this PC. */
+/**
+ * How an imported environment's folder looks on this PC.
+ * -> { found: false } | { found, empty (nothing in it), emptyRepo (only a .git, no commits), isRepo, remote, sameRemote }
+ */
 export async function importCheck(dir, remote) {
-  let isDir = false, empty = false;
-  try { isDir = fs.statSync(dir).isDirectory(); empty = isDir && !fs.readdirSync(dir).length; } catch { /* missing */ }
-  if (!isDir) return { exists: false };
-  const info = await remoteInfo(dir);
-  return { exists: !empty, empty, isRepo: !!info, remote: info?.remote || null, sameRemote: remote ? sameUrl(info?.remote, remote) : null };
+  let names = null;
+  try { if (fs.statSync(dir).isDirectory()) names = fs.readdirSync(dir); } catch { /* missing */ }
+  if (!names) return { found: false };
+  const info = names.includes('.git') ? await remoteInfo(dir) : null;
+  const onlyGit = names.length === 1 && names[0] === '.git';
+  const noCommits = info ? !(await git(dir, ['rev-parse', '--verify', '-q', 'HEAD'])).ok : false;
+  return {
+    found: true,
+    empty: names.length === 0,
+    emptyRepo: !!info && onlyGit && noCommits,
+    isRepo: !!info,
+    remote: info?.remote || null,
+    sameRemote: remote && info ? sameUrl(info.remote, remote) : null,
+  };
+}
+
+/**
+ * An empty repository (only .git, no commits) gets its files from a remote: origin is set to url, fetched, and the
+ * branch checked out (the remote's default branch if that one isn't there). -> { ok, steps }
+ */
+export async function fillEmptyRepo(dir, url, branch) {
+  const u = String(url || '').trim();
+  if (!CLONE_URL_RE.test(u)) throw Object.assign(new Error(`Not a repository address git can fetch: ${u}`), { status: 400 });
+  const c = await importCheck(dir, u);
+  if (!c.emptyRepo) throw Object.assign(new Error(`${dir} isn't an empty repository any more`), { status: 409 });
+  const steps = [];
+  const run1 = async (args, timeout) => { const r = await git(dir, args, timeout); steps.push({ cmd: 'git ' + args.join(' '), ...r }); return r; };
+  const has = (await git(dir, ['remote'])).stdout.split(/\r?\n/).includes('origin');
+  if (!(await run1(has ? ['remote', 'set-url', 'origin', u] : ['remote', 'add', 'origin', u])).ok) return { ok: false, steps };
+  if (!(await run1(['fetch', 'origin'], 30 * 60 * 1000)).ok) return { ok: false, steps };
+  let b = branch && /^[\w./-]+$/.test(branch) && (await git(dir, ['rev-parse', '--verify', '-q', `refs/remotes/origin/${branch}`])).ok ? branch : '';
+  if (!b) { // the remote's default branch
+    await git(dir, ['remote', 'set-head', 'origin', '--auto']);
+    b = (await git(dir, ['symbolic-ref', '--short', 'refs/remotes/origin/HEAD'])).stdout.trim().replace(/^origin\//, '');
+  }
+  if (!b) { steps.push({ cmd: 'git checkout', ok: false, code: 1, stdout: '', stderr: 'The remote has no branches to check out' }); return { ok: false, steps }; }
+  const co = await run1(['checkout', '-B', b, '--track', `origin/${b}`]);
+  return { ok: co.ok, steps };
 }
 
 // Splits `commit -m "a b"` into ['commit', '-m', 'a b']

@@ -81,7 +81,7 @@ function confirmStop(title, text, items, okLabel = 'Stop all') {
   return new Promise((resolve) => { // the button's submit or close (Esc), whichever arrives first
     const form = d.querySelector('form');
     const done = (v) => { d.removeEventListener('close', onClose); form?.removeEventListener('submit', onSubmit); resolve(v === 'ok'); };
-    const onClose = () => done(d.returnValue);
+    const onClose = () => { if (!d.open) done(d.returnValue); }; // a late close from the previous question (two in a row) is ignored
     const onSubmit = (ev) => done(ev.submitter?.value || 'cancel');
     d.addEventListener('close', onClose);
     form?.addEventListener('submit', onSubmit);

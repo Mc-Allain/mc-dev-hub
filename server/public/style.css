@@ -783,3 +783,7 @@ dialog.diff-dialog[open] { display: flex; }
 .warn-text { color: var(--warn-text); }
 .pick-list { overflow-x: hidden; }
 .import-row .small-text .mono { white-space: normal; word-break: break-all; }
+.imp-choice { display: flex; flex-direction: column; gap: 4px; padding: 6px 8px; background: var(--panel-2); border-radius: 6px; font-size: 12.5px; }
+.imp-choice label.check { display: flex !important; flex-direction: row !important; gap: 6px; align-items: flex-start; color: var(--text) !important; font-size: 12.5px; }
+.imp-choice .mono { word-break: break-all; }
+.chip.danger { color: var(--danger); border-color: color-mix(in srgb, var(--danger) 50%, transparent); }
