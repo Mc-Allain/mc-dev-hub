@@ -282,6 +282,29 @@ $owner.Close()
 `;
 
 // Native folder dialog, used when the UI runs in a normal browser (the desktop app has its own).
+// Save as / Open dialogs for the environment list file (Windows). Paths come back on stdout; nothing = cancelled.
+const PS_FILE = (kind) => `
+Add-Type -AssemblyName System.Windows.Forms
+[System.Windows.Forms.Application]::EnableVisualStyles()
+$owner = New-Object System.Windows.Forms.Form -Property @{ TopMost = $true; ShowInTaskbar = $false; WindowState = 'Minimized' }
+$owner.Show(); $owner.Activate()
+$d = New-Object System.Windows.Forms.${kind === 'save' ? 'SaveFileDialog' : 'OpenFileDialog'}
+$d.Title = $env:MCDH_TITLE
+$d.Filter = 'MC Dev Hub environments (*.json)|*.json|All files (*.*)|*.*'
+${kind === 'save' ? "$d.FileName = $env:MCDH_NAME; $d.DefaultExt = 'json'; $d.AddExtension = $true; $d.OverwritePrompt = $true" : '$d.CheckFileExists = $true'}
+if ($env:MCDH_INITIAL -and (Test-Path -LiteralPath $env:MCDH_INITIAL)) { $d.InitialDirectory = $env:MCDH_INITIAL }
+if ($d.ShowDialog($owner) -eq [System.Windows.Forms.DialogResult]::OK) { [Console]::Out.Write($d.FileName) }
+$owner.Close()
+`;
+/** -> the chosen path, null when cancelled, or undefined when this system has no dialog (the page then downloads / uses a file picker) */
+export async function fileDialog(kind, { title = '', name = '', initial = '' } = {}) {
+  if (!isWin) return undefined;
+  const r = await run('powershell.exe', ['-NoProfile', '-STA', '-NonInteractive', '-Command', PS_FILE(kind)], {
+    env: { ...process.env, MCDH_TITLE: title, MCDH_NAME: name, MCDH_INITIAL: initial || path.join(process.env.USERPROFILE || '', 'Documents') }, timeout: 10 * 60 * 1000,
+  });
+  return r.stdout.trim() || null;
+}
+
 export async function pickFolder(initial = '') {
   if (isWin) {
     const r = await run('powershell.exe', ['-NoProfile', '-STA', '-NonInteractive', '-Command', PS_PICK], {

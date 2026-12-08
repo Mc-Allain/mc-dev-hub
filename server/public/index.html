@@ -30,6 +30,10 @@
       <button id="addEnvBtn" class="primary">+ Environment</button>
       <input id="envFilter" type="search" placeholder="Filter…">
       <ul id="envList" class="env-list"></ul>
+      <div class="env-file-row">
+        <button type="button" class="plain small" id="importEnvsBtn" title="Add environments from an exported file, cloning missing projects from Git">⇩ Import…</button>
+        <button type="button" class="plain small" id="exportEnvsBtn" title="Save chosen environments to a file you can import on another PC">⇧ Export…</button>
+      </div>
     </aside>
 
     <main class="main">
@@ -353,6 +357,36 @@
     </form>
   </dialog>
 
+  <dialog id="exportDialog" class="wide">
+    <form method="dialog">
+      <h2>⇧ Export environments</h2>
+      <p class="hint" style="margin:0">Saves a file you can import in MC Dev Hub on this or another PC: each environment's folder, its Git remote and branch (so a missing project can be cloned), its launchers and their Custom API requests.</p>
+      <div class="pick-head"><label class="check"><input type="checkbox" id="exportAll"> <b>All</b></label><span class="grow"></span><span class="muted small-text" id="exportCount"></span></div>
+      <div class="pick-list" id="exportList"></div>
+      <label class="check"><input type="checkbox" id="exportEnvVars"> Include launchers' environment variables</label>
+      <p class="hint warn-text" id="exportEnvVarsNote" hidden>⚠ Environment variables often hold API keys and passwords. Anyone with the file can read them.</p>
+      <div class="dialog-actions">
+        <span class="grow"></span>
+        <button value="cancel" class="ghost">Cancel</button>
+        <button value="ok" class="primary" id="exportGo">Export…</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="importDialog" class="wide">
+    <form method="dialog">
+      <h2>⇩ Import environments</h2>
+      <p class="hint" style="margin:0" id="importFrom"></p>
+      <div class="pick-head"><label class="check"><input type="checkbox" id="importAll"> <b>All</b></label><span class="grow"></span><span class="muted small-text" id="importCount"></span></div>
+      <div class="pick-list import-list" id="importList"></div>
+      <div class="dialog-actions">
+        <span class="grow"></span>
+        <button value="cancel" class="ghost" id="importCancel">Cancel</button>
+        <button value="ok" class="primary" id="importGo">Import</button>
+      </div>
+    </form>
+  </dialog>
+
   <dialog id="mergeDialog">
     <form method="dialog">
       <h2>⤵ Merge into <span id="mergeInto" class="mono"></span></h2>
@@ -402,5 +436,6 @@
   <script src="diff.js"></script>
   <script src="markdown.js"></script>
   <script src="readme.js"></script>
+  <script src="envfile.js"></script>
 </body>
 </html>

@@ -264,6 +264,79 @@ route('DELETE', '/api/envs/:id', async ({ p }) => {
   store.removeEnv(p.id);
   return { ok: true };
 });
+// ---------- export / import the environment list (a file to move them to another PC, or keep as a backup) ----------
+const EXPORT_KIND = 'mc-dev-hub/environments';
+/** The chosen environments as a file: folders, Git remote and branch, launchers and their Custom requests. */
+route('POST', '/api/envs/export', async ({ body }) => {
+  const ids = new Set((body.ids || []).map(String));
+  const envs = store.state.environments.filter((e) => ids.has(e.id));
+  if (!envs.length) throw new HttpError(400, 'Choose at least one environment to export');
+  const environments = await Promise.all(envs.map(async (e) => ({
+    name: e.name,
+    path: e.path,
+    git: await git.remoteInfo(e.path).catch(() => null),
+    launchers: e.launchers.map((l) => ({
+      name: l.name, command: l.command, cwd: l.cwd, port: l.port, url: l.url, kind: l.kind,
+      openOnReady: l.openOnReady, autoRestart: l.autoRestart, monitor: l.monitor,
+      ...(body.envVars ? { envText: l.envText } : {}), // may hold keys and passwords: only when asked for
+      requests: store.requests(l.id), // Custom requests (auth headers are never stored with them)
+    })),
+  })));
+  return { kind: EXPORT_KIND, version: 1, app: `MC Dev Hub ${VERSION}`, exportedAt: new Date().toISOString(), environments };
+});
+/** Save as… on this PC (Windows); { unsupported } elsewhere, where the page downloads the file instead. */
+route('POST', '/api/save-file', async ({ body }) => {
+  const content = String(body.content ?? '');
+  if (content.length > 20 * 1024 * 1024) throw new HttpError(413, 'Too large to save');
+  const file = await sys.fileDialog('save', { title: 'Export environments', name: String(body.name || 'environments.json').replace(/[\\/:*?"<>|]/g, '-') });
+  if (file === undefined) return { unsupported: true };
+  if (!file) return { cancelled: true };
+  fs.writeFileSync(file, content, 'utf8');
+  return { path: file };
+});
+/** Open… an exported file on this PC (Windows); { unsupported } elsewhere, where the page uses a file picker. */
+route('POST', '/api/open-env-file', async () => {
+  const file = await sys.fileDialog('open', { title: 'Import environments' });
+  if (file === undefined) return { unsupported: true };
+  if (!file) return { cancelled: true };
+  if (fs.statSync(file).size > 20 * 1024 * 1024) throw new HttpError(413, 'That file is too large to be an environment list');
+  return { path: file, content: fs.readFileSync(file, 'utf8') };
+});
+/** For each environment in a file: is it here already, does its folder exist, is it the same repository? */
+route('POST', '/api/envs/import/check', async ({ body }) => {
+  const list = Array.isArray(body.environments) ? body.environments.slice(0, 500) : [];
+  const norm = (p) => path.resolve(String(p || '')).toLowerCase();
+  return Promise.all(list.map(async (e) => {
+    const dir = String(e.path || '');
+    const added = dir ? store.state.environments.find((x) => norm(x.path) === norm(dir)) : null;
+    const folder = dir ? await git.importCheck(dir, e.git?.remote || null) : { exists: false };
+    return { addedAs: added ? { id: added.id, name: added.name } : null, ...folder };
+  }));
+});
+/** Clones an environment's repository (the import's "Clone" choice). */
+route('POST', '/api/git/clone', async ({ body }) => {
+  const dir = String(body.dir || '').trim();
+  if (!dir || !path.isAbsolute(dir)) throw new HttpError(400, 'Choose a full folder path to clone into');
+  try { return await git.clone(body.url, dir, body.branch || null); }
+  catch (e) { throw new HttpError(e.status || 500, e.message); }
+});
+/** Adds one imported environment, with its launchers and their Custom requests. */
+route('POST', '/api/envs/import', ({ body }) => {
+  const e = body.environment || {};
+  const dir = String(e.path || '').trim();
+  if (!dir) throw new HttpError(400, 'Choose a folder for this environment');
+  const norm = (p) => path.resolve(p).toLowerCase();
+  if (store.state.environments.some((x) => norm(x.path) === norm(dir))) throw new HttpError(409, `${dir} is already in MC Dev Hub`);
+  const env = store.addEnv({ name: e.name, path: dir });
+  if (!isHubFolder(dir)) { // MC Dev Hub's own folder gets no launchers
+    for (const l of (Array.isArray(e.launchers) ? e.launchers : []).slice(0, 100)) {
+      const added = store.addLauncher(env.id, l);
+      for (const r of (Array.isArray(l.requests) ? l.requests : []).slice(0, 500)) store.saveRequest(added.id, { ...r, id: undefined });
+    }
+  }
+  return envView(store.findEnv(env.id));
+});
+
 route('POST', '/api/envs/order', ({ body }) => { store.reorderEnvs(Array.isArray(body.ids) ? body.ids.map(String) : []); return { ok: true }; });
 route('POST', '/api/envs/:id/move', ({ p, body }) => { store.moveEnv(p.id, body.dir); return { ok: true }; });
 

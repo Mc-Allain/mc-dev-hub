@@ -175,6 +175,47 @@ export async function fileDiff(cwd, { path: file, from: oldPath = '', staged = f
   return { ...base, from: renamedFrom, similarity, diff: out.replace(/\r(?=\n)/g, '') };
 }
 
+/** For the environment list file: the folder's remote (origin, else the first one) and current branch. null if not a repo. */
+export async function remoteInfo(cwd) {
+  const top = await git(cwd, ['rev-parse', '--show-toplevel']);
+  if (!top.ok) return null;
+  const [remotes, branch] = await Promise.all([git(cwd, ['remote']), git(cwd, ['branch', '--show-current'])]);
+  const names = remotes.stdout.split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
+  const name = names.includes('origin') ? 'origin' : names[0];
+  const url = name ? (await git(cwd, ['remote', 'get-url', name])).stdout.trim() : '';
+  return { remote: url || null, branch: branch.stdout.trim() || null };
+}
+
+/** A repository address git can clone: https://, ssh://, git://, file://, user@host:path, or a repository on a disk path. Never something read as an option. */
+export const CLONE_URL_RE = /^(?:(?:https?|ssh|git|file):\/\/\S+|[\w.-]+@[\w.-]+:\S+|[A-Za-z]:[\\/].*|\/.+)$/i;
+const sameUrl = (a, b) => webUrl(a || '').toLowerCase() === webUrl(b || '').toLowerCase() && !!a && !!b;
+
+/**
+ * Clones a repository into dir (which must not exist yet, or be empty), on the given branch if it exists there.
+ * -> { ok, steps }
+ */
+export async function clone(url, dir, branch) {
+  const u = String(url || '').trim();
+  if (!CLONE_URL_RE.test(u)) throw Object.assign(new Error(`Not a repository address git can clone: ${u}`), { status: 400 });
+  const target = path.resolve(String(dir || ''));
+  if (fs.existsSync(target) && fs.readdirSync(target).length) throw Object.assign(new Error(`${target} already exists and isn't empty`), { status: 409 });
+  fs.mkdirSync(path.dirname(target), { recursive: true });
+  const args = ['clone', ...(branch && /^[\w./-]+$/.test(branch) ? ['--branch', branch] : []), '--', u, target];
+  let r = await git(path.dirname(target), args, 30 * 60 * 1000);
+  // that branch may not exist on the remote any more: clone its default branch instead
+  if (!r.ok && branch && /Remote branch .* not found/i.test(r.stderr)) r = await git(path.dirname(target), ['clone', '--', u, target], 30 * 60 * 1000);
+  return { ok: r.ok, steps: [{ cmd: `git clone ${u} "${target}"`, ...r }] };
+}
+
+/** How an imported environment's folder looks on this PC. */
+export async function importCheck(dir, remote) {
+  let isDir = false, empty = false;
+  try { isDir = fs.statSync(dir).isDirectory(); empty = isDir && !fs.readdirSync(dir).length; } catch { /* missing */ }
+  if (!isDir) return { exists: false };
+  const info = await remoteInfo(dir);
+  return { exists: !empty, empty, isRepo: !!info, remote: info?.remote || null, sameRemote: remote ? sameUrl(info?.remote, remote) : null };
+}
+
 // Splits `commit -m "a b"` into ['commit', '-m', 'a b']
 export function splitArgs(s) {
   const out = [];
