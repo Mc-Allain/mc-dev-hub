@@ -318,11 +318,18 @@ export async function action(cwd, body) {
     }
     case 'push': {
       const st = await info(cwd);
-      if (st.head?.upstream && !st.head.gone) await exec(['push']);
+      const hd = st.head || {};
+      if (!hd.branch || hd.detached) throw Object.assign(new Error('You are not on a branch, so there is nothing to push.'), { status: 400 });
+      // tracked as "<remote>/<same name>": a plain push. Otherwise (not published yet, its remote branch was deleted,
+      // or it tracks a branch with another name, e.g. the one it was created from) publish it under its own name.
+      const names = (st.remotes || []).map((r) => r.name);
+      const upRemote = hd.upstream ? names.find((n) => hd.upstream.startsWith(n + '/')) : null;
+      const sameName = upRemote && hd.upstream.slice(upRemote.length + 1) === hd.branch;
+      if (hd.upstream && !hd.gone && sameName) await exec(['push']);
       else {
-        const remote = st.remotes?.[0]?.name;
+        const remote = upRemote || (names.includes('origin') ? 'origin' : names[0]);
         if (!remote) throw Object.assign(new Error('No remote configured. Add one with: remote add origin <url>'), { status: 400 });
-        await exec(['push', '-u', remote, st.head.branch]);
+        await exec(['push', '-u', remote, `HEAD:refs/heads/${hd.branch}`]);
       }
       break;
     }
@@ -361,7 +368,8 @@ export async function action(cwd, body) {
     case 'newBranch': {
       const b = String(body.branch || '').trim();
       if (!NAME_RE.test(b)) throw Object.assign(new Error('Invalid branch name'), { status: 400 });
-      await exec(['switch', '-c', b]);
+      // --no-track: a new branch doesn't inherit the tracking of the branch it came from (Push then publishes it under its own name)
+      await exec(['switch', '--no-track', '-c', b]);
       break;
     }
     case 'stash': await exec(['stash', 'push', '-u', ...(body.message ? ['-m', String(body.message)] : [])]); break;
